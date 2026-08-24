@@ -1,0 +1,26 @@
+# dsh-sound-feedback bundle layer — applied when a profile lists this bundle
+# (package.json declares `dsh.bundle.patch` pointing at this file).
+#
+# `name` is a PACKAGE NAME (resolved through the profile's node_modules or the
+# installation fallback `$DSH_HOME/profiles/node_modules`), NOT a relative path.
+#
+# All entries below are the DEFAULTS; delete or override via a later patch
+# layer (last write wins per id). Supported config keys:
+#   enabled        bool    master switch (default true)
+#   mode           'turn' | 'tool' | 'both'  (default 'turn')
+#   successSound   string  system sound name or .wav path (default 'asterisk')
+#   failureSound   string  system sound name or .wav path (default 'hand')
+#   otherSound     string  sound for aborted/blocked/max-tokens/interrupted (default '' = silent)
+#   minIntervalMs  number  minimum ms between two plays (default 1200)
+#   ignoreTools    string[] tool names never beeped in tool/both mode (default [])
+- insert:
+    - id: dsh-sound-feedback
+      name: dsh-sound-feedback
+      config:
+        enabled: true
+        mode: turn
+        successSound: asterisk
+        failureSound: hand
+        otherSound: ''
+        minIntervalMs: 1200
+        ignoreTools: []
