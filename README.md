@@ -6,9 +6,9 @@
 
 A **DSH events plugin**: watches agent turns (`turn/end`) and (optionally) tool-call results (`tools/result`), and on **success vs failure** plays **distinct, longer system sounds** plus optional **desktop notification** and optional **spoken announcement** — know the result without watching the screen.
 
-零运行时 npm 依赖：只使用宿主传入的 `ctx` 与 Node 内建 `node:child_process`（由平台命令播放声音 / 弹通知 / 语音播报）。所有 `@deepseek-ai/*` 均为 `import type`，编译期擦除。
+零运行时 npm 依赖，只使用宿主传入的 `ctx` 与 Node 内建 `node:child_process`。所有 `@deepseek-ai/*` 均为 `import type`，编译期擦除。
 
-Zero runtime npm dependencies: only the host-provided `ctx` and the Node builtin `node:child_process` (the platform command runs sounds / notifications / speech). All `@deepseek-ai/*` imports are `import type` — erased at compile time.
+Zero runtime npm dependencies: only the host-provided `ctx` and the Node builtin `node:child_process`. All `@deepseek-ai/*` imports are `import type` — erased at compile time.
 
 ---
 
@@ -19,7 +19,7 @@ Zero runtime npm dependencies: only the host-provided `ctx` and the Node builtin
 | 回合成功 `turn/end` reason=`completed` | `chimes`（更长钟声） | ✅「任务成功」 |
 | 回合失败 `turn/end` reason=`error` | `hand`（错误/关键停止音） | ✅「任务失败」 |
 | 回合被打断/阻塞/超长 `aborted` `blocked` `max-tokens` `interrupted` | 静音（可配置 `otherSound`） | — |
-| 工具调用成功/失败（`mode: 'tool' | 'both'` 时） | 同上 success/failure 音（不弹通知，避免刷屏） | — |
+| 工具调用成功/失败（`mode: 'tool' \| 'both'` 时） | 同上 success/failure 音（不弹通知，避免刷屏） | — |
 
 更醒目可选三件套 / Three levers to make it more noticeable:
 
@@ -43,24 +43,92 @@ Zero runtime npm dependencies: only the host-provided `ctx` and the Node builtin
 
 声音名跨平台一致（`chimes`/`hand`/`tada`/`notify`/`ringout`/`asterisk`/`beep`/`exclamation`/`question`/`default`），配置可移植。找不到对应系统资源时静默跳过，绝不干扰宿主进程。
 
-The same config and sound names work on all three platforms; each is mapped to the platform's native resources. Missing themes/players degrade silently — the harness is never harmed.
-
 ---
 
-## 快速开始 / Quick start
+## 安装教程 / Installation
+
+### 前置要求 / Prerequisites
+
+- **DSH 运行时**：`dsh` CLI（`npm i -g @deepseek-ai/dsh`）或 Oh-DSH Desktop
+- **Node.js**：`^22.19.0 || >=24.0.0`（仅从源码构建时需要）
+- **平台依赖**（全部可选，缺失时对应功能静默跳过，不影响 DSH）：
+
+| 平台 | 声音 | 通知 | 语音 |
+| --- | --- | --- | --- |
+| Windows | 无需（用系统声音方案） | 无需（系统通知） | 需已装 SAPI 语音包（中文语音包可选） |
+| Linux | 任一播放器：`paplay`（PulseAudio）/`aplay`/`mpv`/`ffplay` | `notify-send`（libnotify） | `spd-say` / `espeak-ng` / `espeak` |
+| macOS | 无需（系统自带 `afplay`） | 无需（`osascript`） | 无需（自带 `say`，含中文语音） |
+
+### 方式 A：dsh CLI 安装（通用，推荐）
+
+```sh
+# 1. 获取插件（二选一）
+git clone https://github.com/ZincGluxx/dsh-task-toast.git
+# 或复制/下载本项目到本地目录
+
+# 2. 安装到 profile —— 注意：在插件的【父目录】执行（相对路径锚定调用目录）
+cd <dsh-task-toast 的父目录>
+dsh plugin --profile my-profile add ./dsh-task-toast
+
+# 3. 启动并使用
+dsh --profile my-profile
+```
+
+启动日志中应出现：
+
+```
+[dsh-task-toast] active platform=win32 mode=turn success="chimes" failure="hand" ...
+```
+
+### 方式 B：Oh-DSH Desktop 桌面端
+
+桌面端 profile 位于 `$DSH_HOME/profiles/desktop`（Windows 默认 `C:\Users\<你>\.ohdsh\profiles\desktop`）。手动添加 bundle 与市场安装机制一致：
+
+```sh
+# 1. 把插件放进 sources 目录（目录名带 commit 便于版本管理）
+#    $DSH_HOME/profiles/desktop/.oh-dsh/sources/dsh-task-toast-<commit>/
+#    （即整个仓库源码，含 dist/ 构建产物）
+
+# 2. 编辑 profile 的 package.json：dependencies 加 link，bundles 加包名
+"dependencies": { "dsh-task-toast": "link:.oh-dsh/sources/dsh-task-toast-<commit>" }
+"dsh": { "profile": { "bundles": [ "...现有...", "dsh-task-toast" ] } }
+
+# 3. 在 profile 的 node_modules 下建符号链接：
+#    node_modules/dsh-task-toast  ->  ..\.oh-dsh\sources\dsh-task-toast-<commit>
+
+# 4. 重启 Oh-DSH Desktop
+```
+
+> 插件市场收录后即可在桌面端直接搜索安装；当前版本暂未进市场目录。
+
+### 方式 C：从源码构建（维护者）
 
 ```sh
 pnpm install
 pnpm run build          # tsc -> dist/index.js (pure ESM)
-
-# 在「父目录」执行（相对路径锚定调用目录）：
-dsh plugin --profile my-profile add ./dsh-task-toast
-dsh --profile my-profile
+npm test                # 三平台命令断言
 ```
 
-或者作为 bundle 加入 profile（把 `dsh-task-toast` 加进 profile 的 bundles 即可，插件自带 `cordis.patch.yml` 会把自身插入配置树）。
+### 验证安装 / Verify
 
-Or add as a bundle: list `dsh-task-toast` in the profile's bundles; the plugin's own `cordis.patch.yml` inserts it into the config tree.
+```sh
+# 装配树应包含插件（且只出现一次）
+dsh --profile my-profile --dump-config | grep -A2 dsh-task-toast
+
+# 弹一次「成功」+ 一次「失败」通知（注意：会真的播放声音和弹通知）
+node scripts/toast-demo.mjs
+
+# 只试听声音
+node scripts/play-sounds.mjs
+```
+
+### 卸载 / Uninstall
+
+```sh
+dsh plugin --profile my-profile remove dsh-task-toast
+```
+
+桌面端手动卸载：删除 `package.json` 里的 link 依赖与 bundles 条目、`node_modules/dsh-task-toast` 链接、`.oh-dsh/sources/dsh-task-toast-*` 目录，然后重启。
 
 ---
 
@@ -81,14 +149,14 @@ Defaults work out of the box; override through patch layers (whole-row replace b
         successSound: chimes   # 更长的成功音；或任意音频文件路径
         failureSound: hand
         otherSound: ''         # 静音；可设成 exclamation/question 等
-        repeat: 2              # 关键！连播次数（间隔 300ms），想更醒目就调大
+        repeat: 2              # 连播次数（间隔 300ms），想更醒目就调大
         toast: true            # 桌面通知（成功/失败）
         speak: false           # TTS 播报（需已装对应语言语音包）
         minIntervalMs: 1200    # 两次动作（声音/通知/语音）最小间隔
         ignoreTools: []        # tool/both 模式下忽略的工具名
 ```
 
-支持的 `successSound` / `failureSound` / `otherSound`（各平台映射见上表）：
+声音名映射（三个平台通用，候选依次回退到第一个存在的文件）：
 
 | 名字 / Name | Windows | Linux (freedesktop) | macOS |
 | --- | --- | --- | --- |
@@ -107,49 +175,41 @@ Defaults work out of the box; override through patch layers (whole-row replace b
 
 ---
 
-## 项目结构 / Layout
+## 常见问题 / FAQ
 
-```
-src/index.ts            # 插件源码（apply + 纯函数：三平台命令生成器）
-cordis.patch.yml        # bundle 补丁层（默认配置）
-test/index.test.mjs     # 单元测试（纯逻辑，三平台命令断言）
-test/integration.mjs    # 集成测试（真实 Cordis fiber + 事件总线）
-scripts/play-sounds.mjs # 手动试听：node scripts/play-sounds.mjs
-scripts/toast-demo.mjs  # Toast 演示：成功+失败各弹一次通知
-```
+**听不到声音？**
+- 检查系统音量 / Windows 声音方案（Win+R → `mmsys.cpl` → 声音 > 声音方案，确认「默认提示音」未设为「无声」）
+- Linux 需安装任一播放器：`sudo apt install pulseaudio-utils`（paplay）或 `alsa-utils`（aplay）
+- 试试 `node scripts/play-sounds.mjs` 独立排查
+
+**桌面通知不弹？**
+- Windows：设置 > 系统 > 通知，允许来自 PowerShell 的通知
+- Linux：需要 `libnotify-bin`（`notify-send`）
+- macOS：需要在登录的 GUI 会话中运行（SSH 会话无法弹通知）
+
+**语音播报不响？**
+- Linux 装 `speech-dispatcher`（spd-say）或 `espeak-ng`
+- Windows 需安装中文语音包（设置 > 时间和语言 > 语音）
+- macOS 自带 `say`，中文语音默认可用
+
+**每次回合都响太吵？**
+- 把 `minIntervalMs` 调大（如 `5000`），或 `mode` 保持 `turn`（只在回合结束响一次）
 
 ---
 
 ## 开发 / Development
 
 ```sh
-npm run build          # tsc -> dist/index.js
-npm test               # 单元测试（in-process，不需要声音设备；含三平台命令断言）
-node test/integration.mjs   # 真实 Cordis Context 装载 + 事件触发（会真播放声音/弹通知）
-node scripts/play-sounds.mjs # 试听默认成功/失败/自定义声音
-node scripts/toast-demo.mjs  # 弹一次成功 + 一次失败 Toast
+npm run build                    # tsc -> dist/index.js
+npm test                         # 单元测试（三平台命令断言）
+node test/integration.mjs        # 真实 Cordis Context 装载 + 事件触发（会真实播放/弹通知）
+node scripts/play-sounds.mjs     # 试听默认成功/失败/自定义声音
+node scripts/toast-demo.mjs      # 弹一次成功 + 一次失败 Toast
 ```
 
-集成测试会**真实播放提示音并弹通知**，请确定喇叭开着。生成的 POSIX 命令已用 `sh -n` 语法校验。
+生成的 POSIX 命令已用 `sh -n` 语法校验；Windows 命令面向 PowerShell 5.1，Linux/macOS 面向 POSIX `sh`。
 
 ---
-
-## 依赖版本 / Pinned versions
-
-- **runtime deps: none**
-- `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-session`: `0.1.0-rc.7`（对齐宿主运行时，devDependencies，仅类型）
-- `@deepseek-ai/cordis`: `^4.0.1`（peerDependency，宿主提供）
-- Node `^22.19.0 || >=24.0.0`
-
-## 坑 / Pitfalls
-
-1. **`@deepseek-ai/dsh-tools` 的 npm `latest` 是过期线**（`0.0.1-rc.1`），正确线在 `next` tag。本项目对齐宿主运行时锁 `0.1.0-rc.7`，勿用 `npm i @deepseek-ai/dsh-tools` 覆盖。
-2. **纯 ESM**：`"type": "module"`，`module: esnext` + `moduleResolution: bundler`。
-3. **`@deepseek-ai/cordis` 只 import type**；运行时 `ctx` 由宿主传入。
-4. 注册即 effect：`ctx.on(...)` 卸载自动清理，集成测试已验证 fiber dispose 干净。
-5. Windows 用 PowerShell 5.1 语法（无三元表达式）；Linux/macOS 用 POSIX `sh`（无 bash 专属特性，未发现 paplay/aplay 时静默跳过）。
-6. Toast 通过 PowerShell AUMID 弹出（Windows）；Linux 需要 `notify-send`（libnotify），macOS 需要 `osascript`。任一缺失都静默失败不影响 DSH。
-7. `speak: true` 依赖已安装的 TTS 语音包；没有时静默失败（try/catch / `command -v` 探测）。
 
 ## License
 
