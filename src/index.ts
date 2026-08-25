@@ -1,15 +1,17 @@
-// dsh-sound-feedback — a DeepSeek Harness lifecycle/event plugin.
+// dsh-task-toast — a DeepSeek Harness lifecycle/event plugin.
 //
 // Tells the user how a task went without looking at the screen:
-//   - a distinct Windows system sound on success vs failure (longer, more
-//     noticeable tracks by default, with optional `repeat` for emphasis);
-//   - an optional Windows Toast notification (success / failure);
-//   - an optional spoken announcement through Windows SAPI (TTS).
+//   - a distinct system sound on success vs failure (longer, more noticeable
+//     tracks by default, with optional `repeat` for emphasis);
+//   - an optional desktop notification (Windows Toast / Linux notify-send /
+//     macOS notification center);
+//   - an optional spoken announcement (Windows SAPI / Linux spd-say|espeak /
+//     macOS `say`).
 //
 // Zero runtime npm dependencies: it only uses the `ctx` the host hands it and
-// the Node builtin `node:child_process` (PowerShell plays the sound / shows the
-// toast / speaks). Every non-builtin import below is `import type` and erased
-// at compile time.
+// the Node builtin `node:child_process` (PowerShell / sh runs the feedback
+// command). Every non-builtin import below is `import type` and erased at
+// compile time.
 //
 // Events used:
 //   - `session/event` (emit) — watches `turn/end` records: `completed` plays
@@ -18,7 +20,7 @@
 //   - `tools/result` (emit, optional) — per-tool-call feedback when
 //     `mode: 'tool' | 'both'` is configured (sounds only, no toasts).
 //
-// Windows-only; on other platforms the plugin logs a warning and no-ops.
+// Supported platforms: Windows, Linux, macOS. Others log a warning and no-op.
 
 import { spawn } from 'node:child_process'
 import type { Context } from '@deepseek-ai/cordis'
@@ -26,7 +28,10 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 
 // Plugin display name, shown in loader diagnostics and the config tree.
-export const name = 'dsh-sound-feedback'
+export const name = 'dsh-task-toast'
+
+/** Platforms this plugin can drive. */
+export type Platform = 'win32' | 'linux' | 'darwin' | (string & {})
 
 /**
  * Windows sound choices.
@@ -43,7 +48,7 @@ export const name = 'dsh-sound-feedback'
  *   - `ringout` — a phone ring-out
  *   - `notify` — the modern Windows notification sound
  */
-export const SYSTEM_SOUNDS: Record<string, { event: string; fallbacks: string[] }> = {
+export const WINDOWS_SOUNDS: Record<string, { event: string; fallbacks: string[] }> = {
   asterisk: {
     event: 'SystemAsterisk',
     fallbacks: ['Windows Background.wav', 'notify.wav', 'ding.wav'],
@@ -86,9 +91,56 @@ export const SYSTEM_SOUNDS: Record<string, { event: string; fallbacks: string[] 
   },
 }
 
-export type SystemSoundName = keyof typeof SYSTEM_SOUNDS
+/**
+ * Linux sound choices — freedesktop sound theme files under
+ * `/usr/share/sounds/freedesktop/stereo/`. Same logical names as Windows so
+ * config stays portable; each name lists candidates in priority order.
+ */
+export const LINUX_SOUNDS: Record<string, string[]> = {
+  asterisk: ['dialog-information.oga', 'bell.oga', 'message.oga'],
+  beep: ['bell.oga', 'dialog-information.oga'],
+  chimes: ['complete.oga', 'bell.oga', 'message.oga'],
+  tada: ['complete.oga', 'bell.oga', 'message.oga'],
+  notify: ['message.oga', 'bell.oga', 'dialog-information.oga'],
+  ringout: ['phone.oga', 'bell.oga', 'message.oga'],
+  exclamation: ['dialog-warning.oga', 'dialog-information.oga'],
+  hand: ['dialog-error.oga', 'dialog-warning.oga', 'bell.oga'],
+  question: ['dialog-question.oga', 'bell.oga'],
+  default: ['bell.oga', 'dialog-information.oga'],
+}
 
-/** What a sound spec may be: a system-sound name or a path to a `.wav` file. */
+/**
+ * macOS sound choices — system sounds under `/System/Library/Sounds`.
+ * Same logical names as the other platforms; candidates in priority order.
+ */
+export const DARWIN_SOUNDS: Record<string, string[]> = {
+  asterisk: ['Glass.aiff', 'Ping.aiff', 'Pop.aiff'],
+  beep: ['Pop.aiff', 'Tink.aiff'],
+  chimes: ['Glass.aiff', 'Hero.aiff', 'Funk.aiff'],
+  tada: ['Funk.aiff', 'Hero.aiff', 'Glass.aiff'],
+  notify: ['Ping.aiff', 'Pop.aiff', 'Tink.aiff'],
+  ringout: ['Funk.aiff', 'Ping.aiff', 'Pop.aiff'],
+  exclamation: ['Basso.aiff', 'Blow.aiff'],
+  hand: ['Sosumi.aiff', 'Basso.aiff', 'Frog.aiff'],
+  question: ['Purr.aiff', 'Tink.aiff'],
+  default: ['Pop.aiff', 'Tink.aiff'],
+}
+
+/**
+ * Per-platform sound table. `SYSTEM_SOUNDS` is kept as an alias to
+ * `WINDOWS_SOUNDS` for back-compat with early releases of this plugin.
+ */
+export const SYSTEM_SOUNDS = WINDOWS_SOUNDS
+
+export const PLATFORM_SOUNDS: Record<string, Record<string, unknown>> = {
+  win32: WINDOWS_SOUNDS,
+  linux: LINUX_SOUNDS,
+  darwin: DARWIN_SOUNDS,
+}
+
+export type SystemSoundName = keyof typeof WINDOWS_SOUNDS
+
+/** What a sound spec may be: a system-sound name or a path to an audio file. */
 export type SoundSpec = SystemSoundName | string
 
 /** Plugin configuration, passed through `cordis.patch.yml` `config:` or `apply`'s second argument. */
@@ -113,12 +165,12 @@ export interface SoundFeedbackConfig {
    * Set e.g. `2` or `3` for a more noticeable (longer) alert. Default `1`.
    */
   repeat?: number
-  /** Show a Windows Toast notification on success / failure. Default `true`. */
+  /** Show a desktop notification on success / failure. Default `true`. */
   toast?: boolean
   /**
-   * Speak the outcome through Windows SAPI (Text-to-Speech).
-   * Depends on an installed TTS voice (Chinese voices need the Chinese
-   * language pack). Default `false`.
+   * Speak the outcome through the platform TTS (Windows SAPI / Linux
+   * spd-say|espeak / macOS `say`). Depends on installed voices (Chinese
+   * voices need the Chinese language pack). Default `false`.
    */
   speak?: boolean
   /** Minimum gap between two feedback actions (sound/toast/speech), in ms. Default `1200`. */
@@ -142,34 +194,96 @@ export const defaultConfig: Required<Omit<SoundFeedbackConfig, 'ignoreTools'>> &
   ignoreTools: [],
 }
 
-/** Build a PowerShell `1..N | ForEach-Object { … }` loop body playing `spec` once. */
-function playOnce(p: string): string {
+// ---------------------------------------------------------------------------
+// Windows helpers (PowerShell 5.1)
+// ---------------------------------------------------------------------------
+
+/** Build a PowerShell `1..N | ForEach-Object { … }` loop body playing once. */
+function psLoop(inner: string, repeat: number): string {
+  return repeat > 1
+    ? `1..${repeat} | ForEach-Object { ${inner}; Start-Sleep -Milliseconds 300 }`
+    : inner
+}
+
+function psPlayOnce(p: string): string {
   return `(New-Object Media.SoundPlayer ${p}).PlaySync()`
 }
 
+// ---------------------------------------------------------------------------
+// POSIX (Linux / macOS) helpers
+// ---------------------------------------------------------------------------
+
+/** Shell-quote a string for POSIX `sh` (single-quote technique). */
+export function shq(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`
+}
+
+/** POSIX while-loop around a single play (player command already quoted). */
+function shLoop(play: string, repeat: number): string {
+  if (repeat <= 1) return play
+  return `n=0; while [ $n -lt ${repeat} ]; do ${play}; n=$((n+1)); [ $n -lt ${repeat} ] && sleep 0.3; done`
+}
+
 /**
- * Build the PowerShell command that plays `spec` `repeat` times, or `null`
- * when the spec is empty. Pure and unit-testable:
- *   - A known system-sound name resolves the user's current Windows sound
- *     scheme (registry `HKCU\AppEvents\...\<event>\.current`) when the entry
- *     has an event name, falling back to WAVs shipped in `C:\Windows\Media`;
- *     entries with an empty event name pick the first existing media file.
- *   - Anything else is treated as a `.wav` path and played directly.
- * `PlaySync` keeps the spawned process alive until the sound finishes.
- * The generated script targets Windows PowerShell 5.1 (`powershell.exe`).
+ * POSIX snippet that resolves the first existing file among candidates
+ * (each candidate already shell-quoted) into `$f`, exiting 0 silently if none
+ * exists on this machine (e.g. a theme file missing).
  */
-export function soundCommand(spec: string | undefined, repeat = 1): string | null {
+function shPick(candidates: string[]): string {
+  if (candidates.length === 0) return 'exit 0'
+  let out = `f=${candidates[0]}`
+  for (let i = 1; i < candidates.length; i++) {
+    out += `; [ -f "$f" ] || f=${candidates[i]}`
+  }
+  return out + '; [ -f "$f" ] || exit 0'
+}
+
+/** Player for one existing file `$f` (Linux). */
+function linuxPlayer(): string {
+  return [
+    `if command -v paplay >/dev/null 2>&1; then PLAY="paplay \\"$f\\""`,
+    `elif command -v aplay >/dev/null 2>&1; then PLAY="aplay -q \\"$f\\""`,
+    `elif command -v mpv >/dev/null 2>&1; then PLAY="mpv --no-video --really-quiet \\"$f\\""`,
+    `elif command -v ffplay >/dev/null 2>&1; then PLAY="ffplay -nodisp -autoexit -loglevel quiet \\"$f\\""`,
+    `else exit 0`,
+    `fi`,
+    `eval "$PLAY"`,
+  ].join('; ')
+}
+
+/**
+ * Build the shell command that plays `spec` `repeat` times, or `null` when the
+ * spec is empty. Pure and unit-testable:
+ *   - `win32`   → PowerShell 5.1: registry scheme resolution + SoundPlayer.
+ *   - `linux`   → POSIX `sh`: freedesktop theme files + paplay/aplay/mpv/ffplay.
+ *   - `darwin`  → POSIX `sh`: /System/Library/Sounds + afplay.
+ *   - a `.wav`/`.aiff`/`.oga` path is always played directly.
+ */
+export function soundCommand(
+  spec: string | undefined,
+  repeat = 1,
+  platform: Platform = process.platform,
+): string | null {
   if (!spec) return null
   const s = spec.trim()
   if (!s) return null
 
-  const loop = (inner: string) =>
-    repeat > 1
-      ? `1..${repeat} | ForEach-Object { ${inner}; Start-Sleep -Milliseconds 300 }`
-      : inner
+  if (platform === 'linux') {
+    const files = LINUX_SOUNDS[s]
+    const candidates = files ? files.map((f) => `'/usr/share/sounds/freedesktop/stereo/${f}'`) : [shq(s)]
+    const body = `${shPick(candidates)}; ${linuxPlayer()}`
+    return shLoop(body, repeat)
+  }
 
-  // System-sound name: resolve the scheme's registered WAV, with fallbacks.
-  const resolved = SYSTEM_SOUNDS[s]
+  if (platform === 'darwin') {
+    const files = DARWIN_SOUNDS[s]
+    const candidates = files ? files.map((f) => `'/System/Library/Sounds/${f}'`) : [shq(s)]
+    const body = `${shPick(candidates)}; afplay "$f"`
+    return shLoop(body, repeat)
+  }
+
+  // win32 (and any unknown platform falls back to Windows syntax)
+  const resolved = WINDOWS_SOUNDS[s]
   if (resolved) {
     const { event, fallbacks } = resolved
     const fallbackList = fallbacks.map((f) => `'C:\\Windows\\Media\\${f}'`).join(', ')
@@ -183,13 +297,13 @@ export function soundCommand(spec: string | undefined, repeat = 1): string | nul
       lines.push(`$p=$null`)
     }
     lines.push(`if(-not $p -or -not (Test-Path $p)){`, `  foreach($c in @(${fallbackList})){ if(Test-Path $c){ $p = $c; break } }`, `}`)
-    lines.push(`if($p){ ${loop(playOnce('$p'))} }`)
+    lines.push(`if($p){ ${psLoop(psPlayOnce('$p'), repeat)} }`)
     return lines.join('; ')
   }
 
-  // Anything else: treat as an explicit .wav path.
+  // Anything else: treat as an explicit audio file path.
   const escaped = s.replace(/'/g, "''")
-  return loop(playOnce(`'${escaped}'`))
+  return psLoop(psPlayOnce(`'${escaped}'`), repeat)
 }
 
 /** XML-escape text so it is safe inside a Toast XML payload. */
@@ -203,11 +317,25 @@ export function xmlEscape(s: string): string {
 }
 
 /**
- * Build the PowerShell command that shows a Windows Toast notification.
- * Uses the PowerShell AUMID so the toast is attributed properly.
- * Pure and unit-testable.
+ * Build the notification command for `title` / `message`. Pure and testable:
+ *   - `win32`  → Windows Toast via PowerShell WinRT (PowerShell AUMID).
+ *   - `linux`  → `notify-send -a dsh-task-toast`.
+ *   - `darwin` → `osascript -e 'display notification … with title …'`.
  */
-export function toastCommand(title: string, message: string): string {
+export function toastCommand(
+  title: string,
+  message: string,
+  platform: Platform = process.platform,
+): string {
+  if (platform === 'linux') {
+    return `notify-send -a dsh-task-toast -u normal ${shq(title)} ${shq(message)}`
+  }
+  if (platform === 'darwin') {
+    const t = xmlEscape(title)
+    const m = xmlEscape(message)
+    return `osascript -e 'display notification "${m}" with title "${t}"'`
+  }
+  // win32 (and unknown fallback)
   const t = xmlEscape(title)
   const m = xmlEscape(message)
   return [
@@ -221,10 +349,24 @@ export function toastCommand(title: string, message: string): string {
 }
 
 /**
- * Build the PowerShell command that speaks `text` through Windows SAPI,
- * swallowing failures (e.g. no TTS voice installed). Pure and unit-testable.
+ * Build the speech command for `text`. Pure and testable:
+ *   - `win32`  → Windows SAPI via PowerShell (errors swallowed).
+ *   - `linux`  → spd-say → espeak-ng → espeak (first found wins).
+ *   - `darwin` → `say`.
  */
-export function speakCommand(text: string): string {
+export function speakCommand(text: string, platform: Platform = process.platform): string {
+  if (platform === 'linux') {
+    return [
+      `if command -v spd-say >/dev/null 2>&1; then spd-say ${shq(text)}`,
+      `elif command -v espeak-ng >/dev/null 2>&1; then espeak-ng ${shq(text)}`,
+      `elif command -v espeak >/dev/null 2>&1; then espeak ${shq(text)}`,
+      `fi`,
+    ].join('; ')
+  }
+  if (platform === 'darwin') {
+    return `say ${shq(text)}`
+  }
+  // win32 (and unknown fallback)
   const escaped = text.replace(/'/g, "''")
   return `try { (New-Object -ComObject SAPI.SpVoice).Speak('${escaped}') } catch { }`
 }
@@ -251,41 +393,33 @@ export function classifyTurnEnd(reason: string): TurnFeedback {
 export function apply(ctx: Context, rawConfig: SoundFeedbackConfig = {}) {
   const config = { ...defaultConfig, ...rawConfig }
   if (!config.enabled) {
-    console.log(`[${name}] disabled — no sound feedback`)
+    console.log(`[${name}] disabled — no feedback`)
     return
   }
 
-  if (process.platform !== 'win32') {
-    console.warn(`[${name}] Windows-only plugin — skipping sound feedback on ${process.platform}`)
-    return
-  }
-
-  // Throttled runner: spawns a detached powershell.exe per command and exits;
-  // errors are ignored (missing powershell, muted system, no TTS voice — none
-  // of that must hurt DSH). Throttling applies to FEEDBACK BATCHES, not to
-  // individual commands: one batch (sound + toast + speech) passes together,
-  // the next batch within `minIntervalMs` is dropped.
-  let lastBatch = 0
+  const platform: Platform = process.platform
+  // Spawn one detached interpreter per command; errors are ignored (missing
+  // binary, muted system, no TTS voice — none of that must hurt DSH).
   const run = (command: string | null) => {
     if (!command) return
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-      windowsHide: true,
-      stdio: 'ignore',
-    })
+    const child =
+      platform === 'linux' || platform === 'darwin'
+        ? spawn('sh', ['-c', command], { stdio: 'ignore' })
+        : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+            windowsHide: true,
+            stdio: 'ignore',
+          })
     child.on('error', () => {
       /* never crash the harness over feedback */
     })
   }
 
-  /** Fire a full feedback action: sound (+ repeat) and, on turn outcomes, optional toast / speech. */
+  /** Fire a full feedback action: sound (+ repeat), then optional toast / speech. */
   const feedback = (spec: string | undefined, title: string, message: string) => {
-    const now = Date.now()
-    if (now - lastBatch < config.minIntervalMs) return
-    lastBatch = now
-    run(soundCommand(spec, config.repeat))
+    run(soundCommand(spec, config.repeat, platform))
     if (!title) return
-    if (config.toast) run(toastCommand(title, message))
-    if (config.speak) run(speakCommand(`${title}。${message}`))
+    if (config.toast) run(toastCommand(title, message, platform))
+    if (config.speak) run(speakCommand(`${title}。${message}`, platform))
   }
 
   const onTurnEnd = (_session: Session, event: SessionEvent) => {
@@ -300,7 +434,7 @@ export function apply(ctx: Context, rawConfig: SoundFeedbackConfig = {}) {
   const onToolResult = (exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): undefined => {
     if (config.mode === 'turn') return
     if (config.ignoreTools.includes(exec.name)) return
-    run(soundCommand(result.isError ? config.failureSound : config.successSound, config.repeat))
+    run(soundCommand(result.isError ? config.failureSound : config.successSound, config.repeat, platform))
     return undefined
   }
 
@@ -310,7 +444,7 @@ export function apply(ctx: Context, rawConfig: SoundFeedbackConfig = {}) {
   }
 
   console.log(
-    `[${name}] active mode=${config.mode} success="${config.successSound}" failure="${config.failureSound}"` +
+    `[${name}] active platform=${platform} mode=${config.mode} success="${config.successSound}" failure="${config.failureSound}"` +
       ` repeat=${config.repeat} toast=${config.toast} speak=${config.speak}` +
       (config.otherSound ? ` other="${config.otherSound}"` : ' other="(silent)"'),
   )

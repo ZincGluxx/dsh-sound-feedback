@@ -1,4 +1,4 @@
-# dsh-sound-feedback bundle layer — applied when a profile lists this bundle
+# dsh-task-toast bundle layer — applied when a profile lists this bundle
 # (package.json declares `dsh.bundle.patch` pointing at this file).
 #
 # `name` is a PACKAGE NAME (resolved through the profile's node_modules or the
@@ -17,8 +17,8 @@
 #   minIntervalMs  number     minimum ms between two feedback actions (default 1200)
 #   ignoreTools    string[]   tool names never beeped in tool/both mode (default [])
 - insert:
-    - id: dsh-sound-feedback
-      name: dsh-sound-feedback
+    - id: dsh-task-toast
+      name: dsh-task-toast
       config:
         enabled: true
         mode: turn

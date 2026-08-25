@@ -1,11 +1,11 @@
 {
-  "name": "dsh-sound-feedback",
-  "version": "0.2.1",
-  "description": "DSH 插件：任务成功/失败时播放不同的 Windows 系统提示音，让你不用看屏幕就知道当前状态。| Plays distinct Windows system sounds when a DeepSeek Harness task succeeds or fails.",
+  "name": "dsh-task-toast",
+  "version": "0.3.0",
+  "description": "DSH 插件：任务成功/失败时用不同的系统提示音 + Windows/Linux/macOS 桌面通知告知用户当前状态。| Plays distinct system sounds and desktop notifications when a DeepSeek Harness task succeeds or fails (Windows / Linux / macOS).",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ZincGluxx/dsh-sound-feedback.git"
+    "url": "https://github.com/ZincGluxx/dsh-task-toast.git"
   },
   "type": "module",
   "main": "./dist/index.js",
