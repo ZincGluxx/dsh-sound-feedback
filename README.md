@@ -59,49 +59,44 @@ Zero runtime npm dependencies: only the host-provided `ctx` and the Node builtin
 | Linux | 任一播放器：`paplay`（PulseAudio）/`aplay`/`mpv`/`ffplay` | `notify-send`（libnotify） | `spd-say` / `espeak-ng` / `espeak` |
 | macOS | 无需（系统自带 `afplay`） | 无需（`osascript`） | 无需（自带 `say`，含中文语音） |
 
-### 方式 A：dsh CLI 安装（通用，推荐）
+### 方式 A：直接从 Git 仓库安装（推荐）
+
+`dsh plugin add` 支持 git 仓库、本地目录、tarball、npm 包等来源，会安装为 profile 的 bundle 并自动接线。**在任意目录执行**（放在插件目录内也可，来源用 URL 不依赖相对路径）：
 
 ```sh
-# 1. 获取插件（二选一）
-git clone https://github.com/ZincGluxx/dsh-task-toast.git
-# 或复制/下载本项目到本地目录
+# 从 GitHub 仓库直接安装到 profile
+dsh plugin --profile my-profile add https://github.com/ZincGluxx/dsh-task-toast.git
+# 或使用简化 git 语法
+dsh plugin --profile my-profile add github:ZincGluxx/dsh-task-toast
 
-# 2. 安装到 profile —— 注意：在插件的【父目录】执行（相对路径锚定调用目录）
-cd <dsh-task-toast 的父目录>
-dsh plugin --profile my-profile add ./dsh-task-toast
-
-# 3. 启动并使用
+# 启动并使用
 dsh --profile my-profile
 ```
 
-启动日志中应出现：
-
-```
-[dsh-task-toast] active platform=win32 mode=turn success="chimes" failure="hand" ...
-```
-
-### 方式 B：Oh-DSH Desktop 桌面端
-
-桌面端 profile 位于 `$DSH_HOME/profiles/desktop`（Windows 默认 `C:\Users\<你>\.ohdsh\profiles\desktop`）。手动添加 bundle 与市场安装机制一致：
+### 方式 B：本地 / 开发目录安装
 
 ```sh
-# 1. 把插件放进 sources 目录（目录名带 commit 便于版本管理）
-#    $DSH_HOME/profiles/desktop/.oh-dsh/sources/dsh-task-toast-<commit>/
-#    （即整个仓库源码，含 dist/ 构建产物）
+# 1. 获取源码
+git clone https://github.com/ZincGluxx/dsh-task-toast.git
+# 2. 从父目录安装（相对路径锚定调用目录）
+cd dsh-task-toast/..
 
-# 2. 编辑 profile 的 package.json：dependencies 加 link，bundles 加包名
-"dependencies": { "dsh-task-toast": "link:.oh-dsh/sources/dsh-task-toast-<commit>" }
-"dsh": { "profile": { "bundles": [ "...现有...", "dsh-task-toast" ] } }
-
-# 3. 在 profile 的 node_modules 下建符号链接：
-#    node_modules/dsh-task-toast  ->  ..\.oh-dsh\sources\dsh-task-toast-<commit>
-
-# 4. 重启 Oh-DSH Desktop
+# 或直接对本地仓库目录执行（从父目录）
+dsh plugin --profile my-profile add dsh-task-toast
 ```
 
-> 插件市场收录后即可在桌面端直接搜索安装；当前版本暂未进市场目录。
+### 方式 C：Oh-DSH Desktop 桌面端
 
-### 方式 C：从源码构建（维护者）
+桌面端与 CLI 使用同一套 profile 机制，直接对 desktop profile 执行同一个命令即可：
+
+```sh
+dsh plugin --profile desktop add https://github.com/ZincGluxx/dsh-task-toast.git
+# 然后重启 Oh-DSH Desktop
+```
+
+> 插件市场（marketplace）收录后，也可以在桌面端插件商店搜索 `dsh-task-toast` 一键安装；当前版本暂未进市场目录，先用上面的 `dsh plugin add` 方式。
+
+### 方式 D：从源码构建（维护者）
 
 ```sh
 pnpm install
@@ -112,8 +107,15 @@ npm test                # 三平台命令断言
 ### 验证安装 / Verify
 
 ```sh
+# 该 profile 已安装的插件列表（应包含 dsh-task-toast）
+dsh plugin --profile my-profile list
+
 # 装配树应包含插件（且只出现一次）
 dsh --profile my-profile --dump-config | grep -A2 dsh-task-toast
+
+# 启动后日志出现插件激活行
+dsh --profile my-profile
+# [dsh-task-toast] active platform=win32 mode=turn success="chimes" failure="hand" ...
 
 # 弹一次「成功」+ 一次「失败」通知（注意：会真的播放声音和弹通知）
 node scripts/toast-demo.mjs
@@ -128,7 +130,7 @@ node scripts/play-sounds.mjs
 dsh plugin --profile my-profile remove dsh-task-toast
 ```
 
-桌面端手动卸载：删除 `package.json` 里的 link 依赖与 bundles 条目、`node_modules/dsh-task-toast` 链接、`.oh-dsh/sources/dsh-task-toast-*` 目录，然后重启。
+桌面端同样用 `dsh plugin --profile desktop remove dsh-task-toast` 后重启即可。
 
 ---
 
