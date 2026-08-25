@@ -6,21 +6,27 @@
 #
 # All entries below are the DEFAULTS; delete or override via a later patch
 # layer (last write wins per id). Supported config keys:
-#   enabled        bool    master switch (default true)
+#   enabled        bool       master switch (default true)
 #   mode           'turn' | 'tool' | 'both'  (default 'turn')
-#   successSound   string  system sound name or .wav path (default 'asterisk')
-#   failureSound   string  system sound name or .wav path (default 'hand')
-#   otherSound     string  sound for aborted/blocked/max-tokens/interrupted (default '' = silent)
-#   minIntervalMs  number  minimum ms between two plays (default 1200)
-#   ignoreTools    string[] tool names never beeped in tool/both mode (default [])
+#   successSound   string     system sound name or .wav path (default 'chimes')
+#   failureSound   string     system sound name or .wav path (default 'hand')
+#   otherSound     string     sound for aborted/blocked/max-tokens/interrupted (default '' = silent)
+#   repeat         number     times to play the outcome sound, ~300ms apart (default 1)
+#   toast          bool       show a Windows Toast notification (default true)
+#   speak          bool       speak the outcome via Windows SAPI TTS (default false)
+#   minIntervalMs  number     minimum ms between two feedback actions (default 1200)
+#   ignoreTools    string[]   tool names never beeped in tool/both mode (default [])
 - insert:
     - id: dsh-sound-feedback
       name: dsh-sound-feedback
       config:
         enabled: true
         mode: turn
-        successSound: asterisk
+        successSound: chimes
         failureSound: hand
         otherSound: ''
+        repeat: 1
+        toast: true
+        speak: false
         minIntervalMs: 1200
         ignoreTools: []

@@ -1,6 +1,6 @@
 {
   "name": "dsh-sound-feedback",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSH 插件：任务成功/失败时播放不同的 Windows 系统提示音，让你不用看屏幕就知道当前状态。| Plays distinct Windows system sounds when a DeepSeek Harness task succeeds or fails.",
   "license": "MIT",
   "repository": {

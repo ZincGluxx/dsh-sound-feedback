@@ -1,25 +1,31 @@
 # dsh-sound-feedback
 
-> 成功/失败提示音插件 for DeepSeek Harness (DSH) · Plays distinct Windows system sounds when a DSH task succeeds or fails.
+> 成功/失败提示音 + Windows 通知插件 for DeepSeek Harness (DSH) · Plays long, noticeable Windows sounds — plus optional Toast notifications — when a DSH task succeeds or fails.
 
-一个 **DSH 事件插件**：监听 agent 回合（`turn/end`）和（可选）工具调用结果（`tools/result`），在**成功**和**失败**时播放**不同的 Windows 系统提示音**，让你不盯屏幕也知道当前状态。
+一个 **DSH 事件插件**：监听 agent 回合（`turn/end`）和（可选）工具调用结果（`tools/result`），在**成功**和**失败**时用**不同的、更长更醒目的 Windows 提示音 + 可选的 Windows Toast 通知**告知当前状态，让你不盯屏幕也知道结果。
 
-A **DSH events plugin**: watches agent turns (`turn/end`) and (optionally) tool-call results (`tools/result`), and plays **different Windows system sounds** on success vs failure — know the state without watching the screen.
+A **DSH events plugin**: watches agent turns (`turn/end`) and (optionally) tool-call results (`tools/result`), and on **success vs failure** plays **distinct, longer Windows system sounds** and optionally shows a **Windows Toast notification** — know the result without watching the screen.
 
-零运行时 npm 依赖：只使用宿主传入的 `ctx` 与 Node 内建 `node:child_process`（由 `powershell.exe` 播放声音）。所有 `@deepseek-ai/*` 均为 `import type`，编译期擦除。
+零运行时 npm 依赖：只使用宿主传入的 `ctx` 与 Node 内建 `node:child_process`（由 `powershell.exe` 播放声音 / 弹通知 / 语音播报）。所有 `@deepseek-ai/*` 均为 `import type`，编译期擦除。
 
-Zero runtime npm dependencies: only the host-provided `ctx` and the Node builtin `node:child_process` (PowerShell plays the sound). All `@deepseek-ai/*` imports are `import type` — erased at compile time.
+Zero runtime npm dependencies: only the host-provided `ctx` and the Node builtin `node:child_process` (PowerShell plays sounds / shows toasts / speaks via SAPI). All `@deepseek-ai/*` imports are `import type` — erased at compile time.
 
 ---
 
 ## 功能 / Features
 
-| 场景 / Scenario | 默认提示音 / Default sound |
-| --- | --- |
-| 回合成功 `turn/end` reason=`completed` | `asterisk`（Windows 默认通知音） |
-| 回合失败 `turn/end` reason=`error` | `hand`（Windows 关键停止/错误音） |
-| 回合被打断/阻塞/超长 `aborted` `blocked` `max-tokens` `interrupted` | 静音（可配置 `otherSound`） |
-| 工具调用成功/失败（`mode: 'tool' | 'both'` 时） | 同上 success/failure 音 |
+| 场景 / Scenario | 默认提示音 / Default sound | Toast 通知 |
+| --- | --- | --- |
+| 回合成功 `turn/end` reason=`completed` | `chimes`（Windows Chimes 双音钟声，比普通 ding 长得多） | ✅「任务成功」 |
+| 回合失败 `turn/end` reason=`error` | `hand`（Windows 关键停止/错误音） | ✅「任务失败」 |
+| 回合被打断/阻塞/超长 `aborted` `blocked` `max-tokens` `interrupted` | 静音（可配置 `otherSound`） | — |
+| 工具调用成功/失败（`mode: 'tool' | 'both'` 时） | 同上 success/failure 音（不弹通知，避免刷屏） | — |
+
+更醒目得力可选三件套 / Three levers to make it more noticeable:
+
+1. **换更长的音** — `chimes` / `tada` / `ringout` / `notify`，或任意 `.wav` 路径
+2. **重复播放** — `repeat: 2 | 3`，每次间隔 ~300ms，更长更刺耳
+3. **通知 + 语音** — `toast: true`（默认）弹 Windows 通知；`speak: true` 用 SAPI 语音播报结果（需已安装中文语音包，否则静默失败）
 
 提示音来源：先读当前 Windows 声音方案（注册表 `HKCU\AppEvents\Schemes\Apps\.Default\<event>\.current`），未设置时回退到 `C:\Windows\Media\*.wav`；也可直接配置任意 `.wav` 绝对路径。
 
@@ -60,10 +66,13 @@ Defaults work out of the box; override through patch layers (whole-row replace b
       config:
         enabled: true          # 总开关 (master switch)
         mode: turn             # turn | tool | both
-        successSound: asterisk # 或任意 .wav 绝对路径
+        successSound: chimes   # 更长的成功音；或任意 .wav 绝对路径
         failureSound: hand
         otherSound: ''         # 静音；可设成 exclamation/question 等
-        minIntervalMs: 1200    # 两次播放最小间隔（防轰炸）
+        repeat: 2              # 关键！连播次数（间隔 300ms），想更醒目就调大
+        toast: true            # Windows Toast 通知（成功/失败）
+        speak: false           # SAPI 语音播报（需中文语音包）
+        minIntervalMs: 1200    # 两次动作（声音/通知/语音）最小间隔
         ignoreTools: []        # tool/both 模式下忽略的工具名
 ```
 
@@ -76,14 +85,20 @@ Defaults work out of the box; override through patch layers (whole-row replace b
 | `exclamation` | SystemExclamation | Windows Background.wav → Windows Exclamation.wav → notify.wav |
 | `question` | SystemQuestion | Windows Ding.wav → notify.wav → Windows Background.wav |
 | `beep` / `default` | SystemDefault | Windows Default.wav → ding.wav → tada.wav |
+| `chimes` ⭐ | — (直接取媒体文件) | chimes.wav → tada.wav → Windows Ding.wav |
+| `tada` ⭐ | — | tada.wav → chimes.wav → notify.wav |
+| `notify` ⭐ | — | Windows Notify System Generic.wav → notify.wav → Windows Ding.wav |
+| `ringout` ⭐ | — | Windows Ringout.wav → Ring01.wav → notify.wav |
 | 任意 `.wav` 路径 | — | 直接播放 |
+
+⭐ = 更长 / 更醒目选项（推荐成功音用 `chimes` 或 `tada`）
 
 ---
 
 ## 项目结构 / Layout
 
 ```
-src/index.ts            # 插件源码（apply + 纯函数 soundCommand/classifyTurnEnd）
+src/index.ts            # 插件源码（apply + 纯函数 soundCommand/toastCommand/speakCommand/classifyTurnEnd）
 cordis.patch.yml        # bundle 补丁层（默认配置）
 test/index.test.mjs     # 单元测试（纯逻辑，无声音）
 test/integration.mjs    # 集成测试（真实 Cordis fiber + 事件总线）
@@ -121,6 +136,8 @@ The integration test **actually plays sounds** (success/failure/custom once each
 3. **`@deepseek-ai/cordis` 只 import type**；运行时 `ctx` 由宿主传入。
 4. 注册即 effect：`ctx.on(...)` 卸载自动清理，集成测试已验证 fiber dispose 干净。
 5. `powershell.exe` 是 Windows 5.1 版语法（无三元表达式），脚本面向 5.1 编写。
+6. Toast 通过 PowerShell AUMID 弹出；若系统禁用通知或登录会话异常，toast 静默失败不影响 DSH（错误被吞掉）。
+7. `speak: true` 依赖已安装的 TTS 语音；没装中文语音包时静默失败（try/catch 包裹）。
 
 ## License
 

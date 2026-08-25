@@ -1,20 +1,23 @@
 // dsh-sound-feedback — a DeepSeek Harness lifecycle/event plugin.
 //
-// Plays distinct Windows system sounds when a task (agent turn) succeeds or
-// fails, so the user knows the current state without looking at the screen.
+// Tells the user how a task went without looking at the screen:
+//   - a distinct Windows system sound on success vs failure (longer, more
+//     noticeable tracks by default, with optional `repeat` for emphasis);
+//   - an optional Windows Toast notification (success / failure);
+//   - an optional spoken announcement through Windows SAPI (TTS).
+//
 // Zero runtime npm dependencies: it only uses the `ctx` the host hands it and
-// the Node builtin `node:child_process` (PowerShell plays the sound). Every
-// non-builtin import below is `import type` and erased at compile time.
+// the Node builtin `node:child_process` (PowerShell plays the sound / shows the
+// toast / speaks). Every non-builtin import below is `import type` and erased
+// at compile time.
 //
 // Events used:
 //   - `session/event` (emit) — watches `turn/end` records: `completed` plays
-//     the success sound, `error` plays the failure sound, the remaining end
-//     reasons (aborted / blocked / max-tokens / interrupted) are "other".
+//     the success feedback, `error` plays the failure feedback, the remaining
+//     end reasons (aborted / blocked / max-tokens / interrupted) are "other".
 //   - `tools/result` (emit, optional) — per-tool-call feedback when
-//     `mode: 'tool' | 'both'` is configured.
+//     `mode: 'tool' | 'both'` is configured (sounds only, no toasts).
 //
-// Sound engine: Windows `System.Media.SystemSounds` (Asterisk, Hand, …) or any
-// `.wav` path, played synchronously through a detached `powershell.exe`.
 // Windows-only; on other platforms the plugin logs a warning and no-ops.
 
 import { spawn } from 'node:child_process'
@@ -26,11 +29,19 @@ import type { ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 export const name = 'dsh-sound-feedback'
 
 /**
- * Windows system-sound events, mapped to (a) the `AppEvents` registry event
- * name under `HKCU\AppEvents\Schemes\Apps\.Default` and (b) a fallback WAV
- * from `C:\Windows\Media` when the current sound scheme leaves the event
- * unset (or the registry entry is missing). `hand` is the classic "critical
- * stop" error chime; `asterisk` is the default notification ding.
+ * Windows sound choices.
+ *
+ * Each entry maps to (a) the `AppEvents` registry event name under
+ * `HKCU\AppEvents\Schemes\Apps\.Default` (empty string = skip the registry —
+ * pick the first existing media file directly) and (b) a list of fallback WAVs
+ * from `C:\Windows\Media`.
+ *
+ * Longer / more noticeable defaults:
+ *   - `chimes` — the two-tone Windows Chimes bell (clearly longer than a ding)
+ *   - `tada` — the classic celebration arpeggio
+ *   - `hand` — the "critical stop" error chime
+ *   - `ringout` — a phone ring-out
+ *   - `notify` — the modern Windows notification sound
  */
 export const SYSTEM_SOUNDS: Record<string, { event: string; fallbacks: string[] }> = {
   asterisk: {
@@ -40,6 +51,22 @@ export const SYSTEM_SOUNDS: Record<string, { event: string; fallbacks: string[] 
   beep: {
     event: 'SystemDefault',
     fallbacks: ['Windows Default.wav', 'ding.wav', 'tada.wav'],
+  },
+  chimes: {
+    event: '',
+    fallbacks: ['chimes.wav', 'tada.wav', 'Windows Ding.wav'],
+  },
+  tada: {
+    event: '',
+    fallbacks: ['tada.wav', 'chimes.wav', 'notify.wav'],
+  },
+  notify: {
+    event: '',
+    fallbacks: ['Windows Notify System Generic.wav', 'notify.wav', 'Windows Ding.wav'],
+  },
+  ringout: {
+    event: '',
+    fallbacks: ['Windows Ringout.wav', 'Ring01.wav', 'notify.wav'],
   },
   exclamation: {
     event: 'SystemExclamation',
@@ -75,13 +102,26 @@ export interface SoundFeedbackConfig {
    * - `'both'`: both of the above.
    */
   mode?: 'turn' | 'tool' | 'both'
-  /** Sound for a successful outcome. Default `'asterisk'`. */
+  /** Sound for a successful outcome. Default `'chimes'` (longer bell). */
   successSound?: string
   /** Sound for a failed outcome. Default `'hand'` (critical stop). */
   failureSound?: string
   /** Sound for aborted / blocked / max-tokens / interrupted turns. Default `''` (silent). */
   otherSound?: string
-  /** Minimum gap between two sounds, in ms, to avoid spam. Default `1200`. */
+  /**
+   * How many times to play the outcome sound (pause ~300 ms between plays).
+   * Set e.g. `2` or `3` for a more noticeable (longer) alert. Default `1`.
+   */
+  repeat?: number
+  /** Show a Windows Toast notification on success / failure. Default `true`. */
+  toast?: boolean
+  /**
+   * Speak the outcome through Windows SAPI (Text-to-Speech).
+   * Depends on an installed TTS voice (Chinese voices need the Chinese
+   * language pack). Default `false`.
+   */
+  speak?: boolean
+  /** Minimum gap between two feedback actions (sound/toast/speech), in ms. Default `1200`. */
   minIntervalMs?: number
   /** Tool names never to beep in `tool`/`both` mode. Default `[]`. */
   ignoreTools?: string[]
@@ -92,50 +132,101 @@ export const defaultConfig: Required<Omit<SoundFeedbackConfig, 'ignoreTools'>> &
 } = {
   enabled: true,
   mode: 'turn',
-  successSound: 'asterisk',
+  successSound: 'chimes',
   failureSound: 'hand',
   otherSound: '',
+  repeat: 1,
+  toast: true,
+  speak: false,
   minIntervalMs: 1200,
   ignoreTools: [],
 }
 
+/** Build a PowerShell `1..N | ForEach-Object { … }` loop body playing `spec` once. */
+function playOnce(p: string): string {
+  return `(New-Object Media.SoundPlayer ${p}).PlaySync()`
+}
+
 /**
- * Build the PowerShell command that plays `spec`, or `null` when the spec is
- * empty. Pure and unit-testable:
+ * Build the PowerShell command that plays `spec` `repeat` times, or `null`
+ * when the spec is empty. Pure and unit-testable:
  *   - A known system-sound name resolves the user's current Windows sound
- *     scheme (registry `HKCU\AppEvents\...\<event>\.current`), falling back to
- *     WAVs shipped in `C:\Windows\Media` when the scheme leaves the event
- *     unset, then plays the resolved file synchronously.
+ *     scheme (registry `HKCU\AppEvents\...\<event>\.current`) when the entry
+ *     has an event name, falling back to WAVs shipped in `C:\Windows\Media`;
+ *     entries with an empty event name pick the first existing media file.
  *   - Anything else is treated as a `.wav` path and played directly.
  * `PlaySync` keeps the spawned process alive until the sound finishes.
  * The generated script targets Windows PowerShell 5.1 (`powershell.exe`).
  */
-export function soundCommand(spec: string | undefined): string | null {
+export function soundCommand(spec: string | undefined, repeat = 1): string | null {
   if (!spec) return null
   const s = spec.trim()
   if (!s) return null
 
+  const loop = (inner: string) =>
+    repeat > 1
+      ? `1..${repeat} | ForEach-Object { ${inner}; Start-Sleep -Milliseconds 300 }`
+      : inner
+
   // System-sound name: resolve the scheme's registered WAV, with fallbacks.
   const resolved = SYSTEM_SOUNDS[s]
   if (resolved) {
-    const event = resolved.event
-    const fallbackList = resolved.fallbacks
-      .map((f) => `'C:\\Windows\\Media\\${f}'`)
-      .join(', ')
-    const lines = [
-      `$ev='${event}'`,
-      `$p=(Get-ItemProperty "HKCU:\\AppEvents\\Schemes\\Apps\\.Default\\$ev\\.current" -ErrorAction SilentlyContinue).'(default)'`,
-      `if(-not $p -or -not (Test-Path $p)){`,
-      `  foreach($c in @(${fallbackList})){ if(Test-Path $c){ $p = $c; break } }`,
-      `}`,
-      `if($p){ (New-Object Media.SoundPlayer $p).PlaySync() }`,
-    ]
+    const { event, fallbacks } = resolved
+    const fallbackList = fallbacks.map((f) => `'C:\\Windows\\Media\\${f}'`).join(', ')
+    const lines: string[] = []
+    if (event) {
+      lines.push(
+        `$ev='${event}'`,
+        `$p=(Get-ItemProperty "HKCU:\\AppEvents\\Schemes\\Apps\\.Default\\$ev\\.current" -ErrorAction SilentlyContinue).'(default)'`,
+      )
+    } else {
+      lines.push(`$p=$null`)
+    }
+    lines.push(`if(-not $p -or -not (Test-Path $p)){`, `  foreach($c in @(${fallbackList})){ if(Test-Path $c){ $p = $c; break } }`, `}`)
+    lines.push(`if($p){ ${loop(playOnce('$p'))} }`)
     return lines.join('; ')
   }
 
   // Anything else: treat as an explicit .wav path.
   const escaped = s.replace(/'/g, "''")
-  return `(New-Object Media.SoundPlayer '${escaped}').PlaySync()`
+  return loop(playOnce(`'${escaped}'`))
+}
+
+/** XML-escape text so it is safe inside a Toast XML payload. */
+export function xmlEscape(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
+
+/**
+ * Build the PowerShell command that shows a Windows Toast notification.
+ * Uses the PowerShell AUMID so the toast is attributed properly.
+ * Pure and unit-testable.
+ */
+export function toastCommand(title: string, message: string): string {
+  const t = xmlEscape(title)
+  const m = xmlEscape(message)
+  return [
+    '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null',
+    '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null',
+    '$xml=[Windows.Data.Xml.Dom.XmlDocument]::new()',
+    `$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>${t}</text><text>${m}</text></binding></visual></toast>")`,
+    '$toast=[Windows.UI.Notifications.ToastNotification]::new($xml)',
+    `[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)`,
+  ].join('; ')
+}
+
+/**
+ * Build the PowerShell command that speaks `text` through Windows SAPI,
+ * swallowing failures (e.g. no TTS voice installed). Pure and unit-testable.
+ */
+export function speakCommand(text: string): string {
+  const escaped = text.replace(/'/g, "''")
+  return `try { (New-Object -ComObject SAPI.SpVoice).Speak('${escaped}') } catch { }`
 }
 
 /** Which feedback bucket a turn-end reason belongs to. */
@@ -169,38 +260,45 @@ export function apply(ctx: Context, rawConfig: SoundFeedbackConfig = {}) {
     return
   }
 
-  // Throttled player. Every play spawns a detached powershell.exe that plays
-  // the sound synchronously and exits; errors are ignored (e.g. missing
-  // powershell, muted system, killed process — none of that must hurt DSH).
-  let lastPlay = 0
-  const play = (spec: string | undefined) => {
-    const command = soundCommand(spec)
+  // Throttled runner: spawns a detached powershell.exe per action and exits;
+  // errors are ignored (missing powershell, muted system, no TTS voice — none
+  // of that must hurt DSH).
+  let lastAction = 0
+  const run = (command: string | null) => {
     if (!command) return
     const now = Date.now()
-    if (now - lastPlay < config.minIntervalMs) return
-    lastPlay = now
+    if (now - lastAction < config.minIntervalMs) return
+    lastAction = now
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
       windowsHide: true,
       stdio: 'ignore',
     })
     child.on('error', () => {
-      /* never crash the harness over a sound */
+      /* never crash the harness over feedback */
     })
+  }
+
+  /** Fire a full feedback action: sound (+ repeat) and, on turn outcomes, optional toast / speech. */
+  const feedback = (spec: string | undefined, title: string, message: string) => {
+    run(soundCommand(spec, config.repeat))
+    if (!title) return
+    if (config.toast) run(toastCommand(title, message))
+    if (config.speak) run(speakCommand(`${title}。${message}`))
   }
 
   const onTurnEnd = (_session: Session, event: SessionEvent) => {
     if (event.type !== 'turn/end') return
     if (config.mode === 'tool') return
     const kind = classifyTurnEnd(event.data.reason.kind)
-    if (kind === 'success') play(config.successSound)
-    else if (kind === 'failure') play(config.failureSound)
-    else play(config.otherSound)
+    if (kind === 'success') feedback(config.successSound, 'DeepSeek Harness 任务成功', '本回合执行完成')
+    else if (kind === 'failure') feedback(config.failureSound, 'DeepSeek Harness 任务失败', '本回合执行出错，请查看会话')
+    else feedback(config.otherSound, '', '')
   }
 
   const onToolResult = (exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): undefined => {
     if (config.mode === 'turn') return
     if (config.ignoreTools.includes(exec.name)) return
-    play(result.isError ? config.failureSound : config.successSound)
+    run(soundCommand(result.isError ? config.failureSound : config.successSound, config.repeat))
     return undefined
   }
 
@@ -211,6 +309,7 @@ export function apply(ctx: Context, rawConfig: SoundFeedbackConfig = {}) {
 
   console.log(
     `[${name}] active mode=${config.mode} success="${config.successSound}" failure="${config.failureSound}"` +
+      ` repeat=${config.repeat} toast=${config.toast} speak=${config.speak}` +
       (config.otherSound ? ` other="${config.otherSound}"` : ' other="(silent)"'),
   )
 }
