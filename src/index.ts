@@ -260,15 +260,14 @@ export function apply(ctx: Context, rawConfig: SoundFeedbackConfig = {}) {
     return
   }
 
-  // Throttled runner: spawns a detached powershell.exe per action and exits;
+  // Throttled runner: spawns a detached powershell.exe per command and exits;
   // errors are ignored (missing powershell, muted system, no TTS voice — none
-  // of that must hurt DSH).
-  let lastAction = 0
+  // of that must hurt DSH). Throttling applies to FEEDBACK BATCHES, not to
+  // individual commands: one batch (sound + toast + speech) passes together,
+  // the next batch within `minIntervalMs` is dropped.
+  let lastBatch = 0
   const run = (command: string | null) => {
     if (!command) return
-    const now = Date.now()
-    if (now - lastAction < config.minIntervalMs) return
-    lastAction = now
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
       windowsHide: true,
       stdio: 'ignore',
@@ -280,6 +279,9 @@ export function apply(ctx: Context, rawConfig: SoundFeedbackConfig = {}) {
 
   /** Fire a full feedback action: sound (+ repeat) and, on turn outcomes, optional toast / speech. */
   const feedback = (spec: string | undefined, title: string, message: string) => {
+    const now = Date.now()
+    if (now - lastBatch < config.minIntervalMs) return
+    lastBatch = now
     run(soundCommand(spec, config.repeat))
     if (!title) return
     if (config.toast) run(toastCommand(title, message))
